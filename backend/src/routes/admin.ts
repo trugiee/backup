@@ -217,7 +217,7 @@ router.put('/admin/exhibitors/approve/:id', authMiddleware, adminMiddleware, asy
     await prisma.notification.create({
       data: {
         title: 'Exhibitor Request Approved',
-        message: `Your request to become an exhibitor has been approved. You can now log in as an exhibitor.`,
+        message: `Your request to become an exhibitor has been approved. My Works and Stats are now in your dashboard.`,
         target: 'user',
         userId: collector.id,
       }
@@ -227,7 +227,7 @@ router.put('/admin/exhibitors/approve/:id', authMiddleware, adminMiddleware, asy
       if (collector.email) {
         const { subject, html } = buildNotificationEmail(
           'Exhibitor Request Approved',
-          `Your request to become an exhibitor has been approved. You can now log in as an exhibitor and start showcasing your artworks.`,
+          `Your request to become an exhibitor has been approved. Open the app: My Works and Stats are now in your dashboard, so you can start showcasing your artworks.`,
           collector.name
         );
         await sendEmail([collector.email], subject, html);

@@ -41,11 +41,12 @@ router.post('/messages', async (req: Request, res: Response) => {
   try {
     let collectorId = user.id;
     if (user.role === 'exhibitor') {
-      if (user.collectorId) {
-        collectorId = user.collectorId;
-      } else {
-        collectorId = user.id;
+      // Artists message other artists through their collector account.
+      if (!user.collectorId) {
+        res.status(403).json({ error: 'This account cannot message artists' });
+        return;
       }
+      collectorId = user.collectorId;
     } else if (user.role === 'admin') {
       res.status(403).json({ error: 'Admins cannot send messages' });
       return;

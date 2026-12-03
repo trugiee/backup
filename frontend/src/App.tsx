@@ -5,8 +5,7 @@ import { confirmAndCreateArtwork } from './api';
 import LandingPage from './pages/LandingPage';
 import AuthPage from './pages/AuthPage';
 import GalleryPage from './pages/GalleryPage';
-import ExhibitorDashboard from './pages/ExhibitorDashboard';
-import CollectorDashboard from './pages/CollectorDashboard';
+import Dashboard from './pages/Dashboard';
 import AdminDashboard from './pages/AdminDashboard';
 import SplashScreen from './components/SplashScreen';
 import AiAssistantButton from './components/AiAssistantButton';
@@ -88,6 +87,12 @@ export default function App() {
     if (u.theme) setTheme(u.theme as 'light' | 'dark');
   };
 
+  // Keep the saved copy in step, so profile edits survive a reload.
+  const updateUser = (u: User) => {
+    setUser(u);
+    localStorage.setItem('ggallery_user', JSON.stringify(u));
+  };
+
   const handleLogout = () => {
     setToken('');
     setUser(null);
@@ -105,16 +110,18 @@ export default function App() {
     return <><LandingPage onSignIn={() => setView('login')} /><AiAssistantButton onSignIn={() => setView('login')} /></>;
   }
 
-  if (view === 'gallery' && user?.role === 'exhibitor' && token) {
-    return <ExhibitorDashboard token={token} user={user} setUser={setUser} onLogout={handleLogout} />;
-  }
-
-  if (view === 'gallery' && user?.role === 'collector' && token) {
-    return <><CollectorDashboard token={token} user={user} setUser={setUser} onLogout={handleLogout} /><AiAssistantButton token={token} /></>;
+  // Collectors and exhibitors share one dashboard; exhibitors get extra tabs.
+  if (view === 'gallery' && (user?.role === 'exhibitor' || user?.role === 'collector') && token) {
+    return (
+      <>
+        <Dashboard token={token} user={user} setUser={updateUser} onLogout={handleLogout} onSessionRefresh={handleAuth} />
+        <AiAssistantButton token={token} />
+      </>
+    );
   }
 
   if (view === 'gallery' && user?.role === 'admin' && token) {
-    return <AdminDashboard token={token} user={user} setUser={setUser} onLogout={handleLogout} />;
+    return <AdminDashboard token={token} user={user} setUser={updateUser} onLogout={handleLogout} />;
   }
 
   if (view === 'gallery' && user && token) {

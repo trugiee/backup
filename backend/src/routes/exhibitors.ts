@@ -71,11 +71,16 @@ router.put('/exhibitors/:id', authMiddleware, requireRole('exhibitor'), async (r
       res.status(400).json({ error: 'Name is required' });
       return;
     }
-    const exhibitor = await prisma.exhibitor.update({
-      where: { id },
-      data: data as Prisma.ExhibitorUpdateInput,
-      select: { id: true, name: true, email: true, bio: true, profilePicture: true, phone: true, address: true },
-    });
+    const select = { id: true, name: true, email: true, bio: true, profilePicture: true, phone: true, address: true };
+    const collectorId = getUser(req).collectorId;
+    // An exhibitor who started as a collector keeps that account for buying and for
+    // chatting with other artists. Keep its name and photo the same as the artist's.
+    const [exhibitor] = await prisma.$transaction([
+      prisma.exhibitor.update({ where: { id }, data: data as Prisma.ExhibitorUpdateInput, select }),
+      ...(collectorId
+        ? [prisma.collector.update({ where: { id: collectorId }, data: data as Prisma.CollectorUpdateInput, select })]
+        : []),
+    ]);
     res.json(exhibitor);
   } catch (error) {
     console.error('Error updating exhibitor:', error);

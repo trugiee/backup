@@ -14,8 +14,6 @@ interface SidebarProps {
   onLogout: () => void;
   logo?: string;
   unreadCount?: number;
-  onSwitchRole?: () => void;
-  isDualRole?: boolean;
   className?: string;
   user?: User;
 }
@@ -31,8 +29,6 @@ export default function Sidebar({
   onLogout,
   logo = '/logo-icon.png',
   unreadCount = 0,
-  onSwitchRole,
-  isDualRole,
   className = '',
   user,
 }: SidebarProps) {
@@ -121,18 +117,6 @@ export default function Sidebar({
                   {user?.role}
                 </span>
               </div>
-              {isDualRole && onSwitchRole && (
-                <button
-                  role="menuitem"
-                  onClick={() => { onSwitchRole(); setMenuOpen(false); }}
-                  className="mx-1 flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-amber-600 transition-colors hover:bg-amber-50 dark:hover:bg-amber-950/30"
-                >
-                  <svg className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-                  </svg>
-                  Switch Role
-                </button>
-              )}
               <button
                 role="menuitem"
                 onClick={() => { onLogout(); setMenuOpen(false); }}

@@ -8,7 +8,7 @@ import request from 'supertest';
 import bcrypt from 'bcrypt';
 import http from 'http';
 import { AddressInfo } from 'net';
-import { sign } from 'jsonwebtoken';
+import { sign, decode, JwtPayload } from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import { io as connectClient, Socket as ClientSocket } from 'socket.io-client';
 
@@ -61,6 +61,8 @@ import myRoutes from '../src/routes/my';
 import soldArtworkRoutes from '../src/routes/soldArtworks';
 import achievementRoutes from '../src/routes/achievements';
 import paymentRoutes from '../src/routes/payments';
+import notificationRoutes from '../src/routes/notifications';
+import messageRoutes from '../src/routes/messages';
 import { setUpRealtime } from '../src/lib/realtime';
 
 function makeApp() {
@@ -68,7 +70,7 @@ function makeApp() {
   app.use(express.json());
   for (const router of [
     authRoutes, artworkRoutes, collectorRoutes, exhibitorRoutes, myRoutes,
-    soldArtworkRoutes, achievementRoutes, paymentRoutes,
+    soldArtworkRoutes, achievementRoutes, paymentRoutes, notificationRoutes, messageRoutes,
   ]) {
     app.use('/api', router);
   }
@@ -91,8 +93,10 @@ beforeEach(() => {
   for (const model of Object.values(prismaMock)) {
     if (typeof model === 'object') for (const fn of Object.values(model)) (fn as any).mockReset();
   }
-  // Run transaction callbacks against the same mock client.
-  prismaMock.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(prismaMock));
+  // Run transaction callbacks against the same mock client; a list of queries runs as is.
+  prismaMock.$transaction.mockImplementation(async (arg: unknown) =>
+    Array.isArray(arg) ? Promise.all(arg) : (arg as (tx: unknown) => unknown)(prismaMock)
+  );
   prismaMock.admin.findUnique.mockResolvedValue(null);
   prismaMock.admin.findFirst.mockResolvedValue(null);
   prismaMock.exhibitor.findUnique.mockResolvedValue(null);
@@ -445,5 +449,88 @@ describe('chat sockets: only your own messages', () => {
     await new Promise((r) => setTimeout(r, 100));
 
     expect(received).toEqual(['col1']);
+  });
+});
+
+describe('one dashboard: exhibitors who started as collectors', () => {
+  const pendingCollector = {
+    id: 'col1', name: 'Ana', email: 'col1@example.com', password: null, isPendingExhibitor: true,
+  };
+
+  it('refuses a session refresh without a sign-in', async () => {
+    const res = await request(app).post('/api/auth/session');
+    expect(res.status).toBe(401);
+  });
+
+  it('keeps a collector a collector while the request is pending', async () => {
+    prismaMock.collector.findUnique.mockResolvedValue(pendingCollector);
+    const res = await request(app).post('/api/auth/session').set('Authorization', asCollector('col1'));
+    expect(res.status).toBe(200);
+    expect(res.body.user).toMatchObject({ id: 'col1', role: 'collector', isPendingExhibitor: true });
+    expect(res.body.user.password).toBeUndefined();
+  });
+
+  it('hands an approved collector the exhibitor session, ending no later than the old one', async () => {
+    prismaMock.collector.findUnique.mockResolvedValue({ ...pendingCollector, isPendingExhibitor: false });
+    prismaMock.exhibitor.findUnique.mockResolvedValue({ id: 'ex9', name: 'Ana', email: 'col1@example.com', password: null });
+    const oldToken = tokenFor('col1', 'collector');
+    const res = await request(app).post('/api/auth/session').set('Authorization', `Bearer ${oldToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.user).toMatchObject({ id: 'ex9', role: 'exhibitor', isDualRole: true });
+    const fresh = decode(res.body.token) as JwtPayload;
+    expect(fresh).toMatchObject({ id: 'ex9', role: 'exhibitor', collectorId: 'col1' });
+    expect(fresh.exp).toBeLessThanOrEqual((decode(oldToken) as JwtPayload).exp!);
+  });
+
+  it('reads collector notifications through the linked collector account', async () => {
+    prismaMock.collector.findUnique.mockResolvedValue({ createdAt: new Date(0) });
+    prismaMock.notification.findMany.mockResolvedValue([]);
+    const res = await request(app)
+      .get('/api/notifications/collector')
+      .set('Authorization', `Bearer ${tokenFor('ex1', 'exhibitor', { collectorId: 'col1' })}`);
+    expect(res.status).toBe(200);
+    expect(prismaMock.collector.findUnique.mock.calls[0][0].where).toEqual({ id: 'col1' });
+    const where = prismaMock.notification.findMany.mock.calls[0][0].where;
+    expect(where.OR).toContainEqual({ target: 'user', userId: 'col1' });
+  });
+
+  it('saves profile edits to the linked collector account too', async () => {
+    prismaMock.exhibitor.update.mockResolvedValue({ id: 'ex1', name: 'New' });
+    prismaMock.collector.update.mockResolvedValue({ id: 'col1', name: 'New' });
+    const res = await request(app)
+      .put('/api/exhibitors/ex1')
+      .set('Authorization', `Bearer ${tokenFor('ex1', 'exhibitor', { collectorId: 'col1' })}`)
+      .send({ name: 'New', password: 'hacked' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ id: 'ex1', name: 'New' });
+    const call = prismaMock.collector.update.mock.calls[0][0];
+    expect(call.where).toEqual({ id: 'col1' });
+    expect(call.data).toEqual({ name: 'New' });
+  });
+
+  it('leaves collector accounts alone for an exhibitor without one', async () => {
+    prismaMock.exhibitor.update.mockResolvedValue({ id: 'ex1', name: 'New' });
+    const res = await request(app).put('/api/exhibitors/ex1').set('Authorization', asExhibitor('ex1')).send({ name: 'New' });
+    expect(res.status).toBe(200);
+    expect(prismaMock.collector.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses artist-to-artist messages from an exhibitor without a collector account', async () => {
+    const res = await request(app)
+      .post('/api/messages')
+      .set('Authorization', asExhibitor('ex1'))
+      .send({ exhibitorId: 'ex2', content: 'Hello' });
+    expect(res.status).toBe(403);
+    expect(prismaMock.message.create).not.toHaveBeenCalled();
+  });
+
+  it('sends artist-to-artist messages from the linked collector account', async () => {
+    prismaMock.message.create.mockResolvedValue({ id: 'm1', content: 'Hello', artworkId: null });
+    const res = await request(app)
+      .post('/api/messages')
+      .set('Authorization', `Bearer ${tokenFor('ex1', 'exhibitor', { collectorId: 'col1' })}`)
+      .send({ exhibitorId: 'ex2', content: 'Hello' });
+    expect(res.status).toBe(201);
+    expect(prismaMock.message.create.mock.calls[0][0].data).toMatchObject({ collectorId: 'col1', exhibitorId: 'ex2' });
   });
 });
