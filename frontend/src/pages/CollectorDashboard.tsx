@@ -18,7 +18,7 @@ import BottomNav from '../components/BottomNav';
 import { navIcons } from '../components/navIcons';
 import SettingsModal from '../components/SettingsModal';
 import ArtworkGallery from '../components/ArtworkGallery';
-import { io } from 'socket.io-client';
+import { connectSocket } from '../lib/socket';
 
 interface CollectorDashboardProps {
   user: User;
@@ -116,9 +116,8 @@ export default function CollectorDashboard({ user, token, setUser, onLogout }: C
     fetchAllData();
     loadConversations();
     
-    const socket = io(import.meta.env.VITE_API_URL || 'http://localhost:3001');
-    socket.emit('join', user.id);
-    
+    const socket = connectSocket(token);
+
     socket.on('newMessage', () => {
       // Refresh conversation list on new message
       loadConversations();

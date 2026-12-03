@@ -19,7 +19,7 @@ import Sidebar from '../components/Sidebar';
 import BottomNav from '../components/BottomNav';
 import { navIcons } from '../components/navIcons';
 import SettingsModal from '../components/SettingsModal';
-import { io } from 'socket.io-client';
+import { connectSocket } from '../lib/socket';
 
 interface ExhibitorDashboardProps {
   token: string;
@@ -157,9 +157,8 @@ export default function ExhibitorDashboard({
     fetchDashboardData();
     loadInbox();
     
-    const socket = io(import.meta.env.VITE_API_URL || 'http://localhost:3001');
-    socket.emit('join', user.id);
-    
+    const socket = connectSocket(token);
+
     socket.on('newMessage', (msg: Message) => {
       // Reload inbox to update the unread count and latest message preview
       loadInbox();
@@ -394,6 +393,8 @@ export default function ExhibitorDashboard({
                 {filteredArtworks.map(a => (
                   <div key={a.id} className="group relative">
                     <ArtworkCard artwork={a} onClick={() => setSelectedArtwork(a)} />
+                    {/* Only the owner can edit; contributors just see the artwork. */}
+                    {a.exhibitor?.id === user.id && (
                     <div className="flex gap-2 mt-1.5">
                       {a.status !== 'Sold' && a.status !== 'Deleted' && (
                         <button
@@ -419,6 +420,7 @@ export default function ExhibitorDashboard({
                         <TrashIcon className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                    )}
                   </div>
                 ))}
               </div>

@@ -1,15 +1,15 @@
 import { Router, Request, Response } from 'express';
-import { verify } from 'jsonwebtoken';
 import prisma from '../lib/prisma';
+import { AuthUser, verifySessionToken } from '../middleware/auth';
 
 const router = Router();
-import { JWT_SECRET } from '../lib/config';
 
-function auth(req: Request, res: Response): any | null {
+/** The signed-in user, or null after sending 401. Same checks as authMiddleware. */
+function auth(req: Request, res: Response): AuthUser | null {
   const header = req.headers.authorization;
-  if (!header) { res.status(401).json({ error: 'Unauthorized' }); return null; }
+  if (!header?.startsWith('Bearer ')) { res.status(401).json({ error: 'Unauthorized' }); return null; }
   try {
-    return verify(header.replace('Bearer ', ''), JWT_SECRET) as any;
+    return verifySessionToken(header.slice('Bearer '.length));
   } catch {
     res.status(401).json({ error: 'Invalid token' });
     return null;

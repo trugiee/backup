@@ -124,6 +124,11 @@ export function updateCollector(token: string, id: string, body: JsonBody): Prom
   });
 }
 
+/** The signed-in user's own contact details (phone, address) for the settings screen. */
+export function fetchMyProfile(token: string): Promise<{ phone?: string | null; address?: string | null }> {
+  return fetchJson(`${BASE}/my/profile`, { headers: getAuthHeaders(token) });
+}
+
 export function upgradeToExhibitor(token: string, body: { phone?: string; address?: string }): Promise<{ user: User }> {
   return fetchJson(`${BASE}/my/upgrade-to-exhibitor`, {
     method: 'POST',
@@ -321,6 +326,18 @@ export function updateTheme(token: string, theme: string): Promise<{ message: st
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders(token) },
     body: JSON.stringify({ theme }),
+  });
+}
+
+/** Shortest password the server accepts when one is set or changed. */
+export const MIN_PASSWORD_LENGTH = 8;
+
+/** Sets a new password using the token from a reset email link. */
+export function resetPassword(token: string, newPassword: string): Promise<{ message: string }> {
+  return fetchJson(`${BASE}/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, newPassword }),
   });
 }
 

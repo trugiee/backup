@@ -1,16 +1,31 @@
 import { Router, Request, Response } from 'express';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, getUser } from '../middleware/auth';
 import prisma from '../lib/prisma';
-import { sign } from 'jsonwebtoken';
-
-import { JWT_SECRET } from '../lib/config';
+import { artworkIncludes } from '../lib/safeFields';
 
 const router = Router();
 
-const artworkIncludes = {
-  exhibitor: true,
-  contributors: { include: { exhibitor: { select: { id: true, name: true } } } },
-};
+// The signed-in user's own contact details, for the settings screen.
+router.get('/my/profile', authMiddleware, async (req: Request, res: Response) => {
+  try {
+    const user = getUser(req);
+    const select = { id: true, name: true, email: true, bio: true, profilePicture: true, phone: true, address: true };
+    const profile =
+      user.role === 'exhibitor'
+        ? await prisma.exhibitor.findUnique({ where: { id: user.id }, select })
+        : user.role === 'collector'
+          ? await prisma.collector.findUnique({ where: { id: user.id }, select })
+          : await prisma.admin.findUnique({ where: { id: user.id }, select: { id: true, name: true, email: true } });
+    if (!profile) {
+      res.status(404).json({ error: 'Profile not found' });
+      return;
+    }
+    res.json(profile);
+  } catch (error) {
+    console.error('Error fetching my profile:', error);
+    res.status(500).json({ error: 'Failed to fetch profile' });
+  }
+});
 
 router.get('/my/artworks', authMiddleware, async (req: Request, res: Response) => {
   try {
@@ -38,31 +53,6 @@ router.get('/my/artworks', authMiddleware, async (req: Request, res: Response) =
   } catch (error) {
     console.error('Error fetching my artworks:', error);
     res.status(500).json({ error: 'Failed to fetch artworks' });
-  }
-});
-
-router.post('/my/artworks', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    const user = (req as any).user;
-    if (user.role !== 'exhibitor') {
-      res.status(403).json({ error: 'Only exhibitors can access this endpoint' });
-      return;
-    }
-    const { contributorIds, ...body } = req.body as any;
-    const artwork = await prisma.artwork.create({
-      data: {
-        ...body,
-        exhibitorId: user.id,
-        contributors: contributorIds?.length
-          ? { create: contributorIds.map((exhibitorId: string) => ({ exhibitorId })) }
-          : undefined,
-      },
-      include: artworkIncludes,
-    });
-    res.status(201).json(artwork);
-  } catch (error) {
-    console.error('Error creating artwork:', error);
-    res.status(500).json({ error: 'Failed to create artwork' });
   }
 });
 

@@ -1,13 +1,14 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
-import { PrismaClient } from '@prisma/client';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, getUser, requireRole } from '../middleware/auth';
+import prisma from '../lib/prisma';
+import { primaryFrontendUrl } from '../lib/config';
+import { isIdList } from './artworks';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 const PAYMONGO_SECRET = process.env.PAYMONGO_SECRET_KEY || '';
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+const FRONTEND_URL = primaryFrontendUrl();
 const LISTING_FEE = 5;
 const LISTING_FEE_CENTAVOS = LISTING_FEE * 100;
 
@@ -15,13 +16,9 @@ function getPayMongoAuth(): string {
   return 'Basic ' + Buffer.from(PAYMONGO_SECRET + ':').toString('base64');
 }
 
-router.post('/payments/artwork-listing', authMiddleware, async (req: Request, res: Response) => {
+router.post('/payments/artwork-listing', authMiddleware, requireRole('exhibitor'), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).user;
-    if (user.role !== 'exhibitor') {
-      res.status(403).json({ error: 'Only exhibitors can list artworks' });
-      return;
-    }
+    const user = getUser(req);
 
     const payment = await prisma.payment.create({
       data: {
@@ -100,19 +97,45 @@ async function handleFreeListing(paymentId: string) {
   });
 }
 
-router.post('/payments/confirm-and-create', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    const user = (req as any).user;
-    const { paymentId, artworkData } = req.body;
+/** Thrown inside the publish transaction when another request already used the payment. */
+class PaymentAlreadyUsedError extends Error {}
 
-    if (!paymentId || !artworkData) {
+/** Reply for a payment that already published an artwork: send that artwork back instead of making another. */
+async function replyAlreadyPublished(res: Response, paymentId: string) {
+  const used = await prisma.payment.findUnique({ where: { id: paymentId }, select: { artwork: true } });
+  res.json({ artwork: used?.artwork ?? null, message: 'This payment already published an artwork.' });
+}
+
+router.post('/payments/confirm-and-create', authMiddleware, requireRole('exhibitor'), async (req: Request, res: Response) => {
+  try {
+    const user = getUser(req);
+    const { paymentId, artworkData } = req.body ?? {};
+
+    if (typeof paymentId !== 'string' || !artworkData || typeof artworkData !== 'object') {
       res.status(400).json({ error: 'paymentId and artworkData are required' });
+      return;
+    }
+    if (typeof artworkData.title !== 'string' || !artworkData.title.trim() || typeof artworkData.type !== 'string' || !artworkData.type.trim()) {
+      res.status(400).json({ error: 'Artwork title and type are required' });
+      return;
+    }
+    const contributorIds: unknown = artworkData.contributorIds ?? [];
+    if (!isIdList(contributorIds)) {
+      res.status(400).json({ error: 'contributorIds must be a list of exhibitor ids' });
       return;
     }
 
     const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
     if (!payment) {
       res.status(404).json({ error: 'Payment not found' });
+      return;
+    }
+    if (payment.exhibitorId !== user.id) {
+      res.status(403).json({ error: 'This payment belongs to another account' });
+      return;
+    }
+    if (payment.artworkId) {
+      await replyAlreadyPublished(res, paymentId);
       return;
     }
 
@@ -149,35 +172,48 @@ router.post('/payments/confirm-and-create', authMiddleware, async (req: Request,
       }
     }
 
-    const artwork = await prisma.artwork.create({
-      data: {
-        title: artworkData.title,
-        type: artworkData.type,
-        yearCreated: artworkData.yearCreated || null,
-        style: artworkData.style || null,
-        description: artworkData.description || null,
-        price: artworkData.price ? parseFloat(artworkData.price) : null,
-        imageUrl: artworkData.imageUrl || null,
-        media: artworkData.media || [],
-        status: 'Available',
-        attributes: artworkData.attributes || undefined,
-        exhibitorId: user.id,
-      },
-    });
+    // Create the artwork and claim the payment together. The claim only succeeds while the
+    // payment has no artwork, so two requests with the same payment make one artwork, not two.
+    const others = [...new Set(contributorIds as string[])].filter((cId) => cId !== user.id);
+    let artwork;
+    try {
+      artwork = await prisma.$transaction(async (tx) => {
+        const created = await tx.artwork.create({
+          data: {
+            title: artworkData.title.trim(),
+            type: artworkData.type.trim(),
+            yearCreated: artworkData.yearCreated ? parseInt(artworkData.yearCreated, 10) || null : null,
+            style: artworkData.style || null,
+            description: artworkData.description || null,
+            price: artworkData.price ? parseFloat(artworkData.price) : null,
+            imageUrl: artworkData.imageUrl || null,
+            media: Array.isArray(artworkData.media) ? artworkData.media : [],
+            status: 'Available',
+            attributes: artworkData.attributes || undefined,
+            exhibitorId: user.id,
+          },
+        });
 
-    if (artworkData.contributorIds?.length > 0) {
-      await prisma.artworkContributor.createMany({
-        data: artworkData.contributorIds.map((cId: string) => ({
-          artworkId: artwork.id,
-          exhibitorId: cId,
-        })),
+        if (others.length > 0) {
+          await tx.artworkContributor.createMany({
+            data: others.map((exhibitorId) => ({ artworkId: created.id, exhibitorId })),
+          });
+        }
+
+        const claimed = await tx.payment.updateMany({
+          where: { id: paymentId, exhibitorId: user.id, artworkId: null },
+          data: { artworkId: created.id },
+        });
+        if (claimed.count === 0) throw new PaymentAlreadyUsedError();
+        return created;
       });
+    } catch (err) {
+      if (err instanceof PaymentAlreadyUsedError) {
+        await replyAlreadyPublished(res, paymentId);
+        return;
+      }
+      throw err;
     }
-
-    await prisma.payment.update({
-      where: { id: paymentId },
-      data: { artworkId: artwork.id },
-    });
 
     res.json({ artwork, message: 'Artwork published!' });
   } catch (err) {

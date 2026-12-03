@@ -12,3 +12,20 @@ if (!secret || secret.length < 32) {
 }
 
 export const JWT_SECRET: string = secret;
+
+/**
+ * The website address used in links the server sends (payment return pages,
+ * password reset emails). FRONTEND_URL may list several sites separated by
+ * commas; the first one is used.
+ */
+export function primaryFrontendUrl(): string {
+  const first = (process.env.FRONTEND_URL || '').split(',')[0]?.trim().replace(/\/$/, '');
+  return first || 'http://localhost:5173';
+}
+
+/**
+ * Google OAuth client the web sign-in button uses. Tokens issued to any other
+ * client are refused. Client ids are public, so the current one is the default.
+ */
+export const GOOGLE_CLIENT_ID =
+  process.env.GOOGLE_CLIENT_ID || '697894913360-879mqud5sqfh17cmcrcq92um12pav4ci.apps.googleusercontent.com';
