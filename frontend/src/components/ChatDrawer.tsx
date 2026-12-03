@@ -50,11 +50,10 @@ export default function ChatDrawer({
     const socket = connectSocket(token);
 
     socket.on('newMessage', (msg: Message) => {
-      // Only append if it belongs to this conversation
-      if (
-        (msg.exhibitorId === exhibitorId && msg.collectorId === user.id) || 
-        (msg.collectorId === exhibitorId && msg.exhibitorId === user.id)
-      ) {
+      // The socket only receives this user's own messages, so a message with this
+      // artist on it belongs to this chat. (An exhibitor buying from another artist
+      // chats through their collector account, whose id is not user.id.)
+      if (msg.exhibitorId === exhibitorId) {
         setMessages(prev => {
           if (prev.find(m => m.id === msg.id)) return prev;
           return [...prev, msg];

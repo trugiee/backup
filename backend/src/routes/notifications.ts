@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../lib/prisma';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, getUser } from '../middleware/auth';
 import { sendEmail, buildNotificationEmail } from '../lib/mail';
 
 const router = Router();
@@ -86,10 +86,16 @@ router.get('/notifications/:role', authMiddleware, async (req: Request, res: Res
       res.status(400).json({ error: 'Invalid role' });
       return;
     }
-    const authUser = (req as any).user as { id: string; role: string };
+    const authUser = getUser(req);
+    // An exhibitor who also has a collector account reads the collector notifications
+    // (such as "request approved") through that account.
+    const accountId =
+      role === 'collector' && authUser.role === 'exhibitor' && authUser.collectorId
+        ? authUser.collectorId
+        : authUser.id;
     const user = role === 'collector'
-      ? await prisma.collector.findUnique({ where: { id: authUser.id }, select: { createdAt: true } })
-      : await prisma.exhibitor.findUnique({ where: { id: authUser.id }, select: { createdAt: true } });
+      ? await prisma.collector.findUnique({ where: { id: accountId }, select: { createdAt: true } })
+      : await prisma.exhibitor.findUnique({ where: { id: accountId }, select: { createdAt: true } });
     if (!user) { res.status(404).json({ error: 'User not found' }); return; }
     const target = role === 'collector' ? 'collectors' : 'exhibitors';
     const notifications = await prisma.notification.findMany({
@@ -98,7 +104,7 @@ router.get('/notifications/:role', authMiddleware, async (req: Request, res: Res
         OR: [
           { target: 'all' },
           { target },
-          { target: 'user', userId: authUser.id },
+          { target: 'user', userId: accountId },
         ],
       },
       orderBy: { createdAt: 'desc' },

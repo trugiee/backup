@@ -39,7 +39,8 @@ export default function ArtworkModal({ artwork, onClose, token, user, onSignIn }
     { label: 'Size', value: attrs.height && attrs.width && attrs.depth ? `${attrs.height} × ${attrs.width} × ${attrs.depth} cm` : attrs.height && attrs.width ? `${attrs.height} × ${attrs.width} cm` : null },
   ].filter(sp => sp.value);
 
-  const canChat = !!(token && user && user.role !== 'admin');
+  // Exhibitors message other artists through their collector account, if they have one.
+  const canChat = !!(token && user && user.role !== 'admin' && (user.role !== 'exhibitor' || user.isDualRole));
 
   if (showChat && canChat && artwork.exhibitor?.id) {
     return (

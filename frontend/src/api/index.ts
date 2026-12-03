@@ -125,6 +125,14 @@ export function updateCollector(token: string, id: string, body: JsonBody): Prom
 }
 
 /** The signed-in user's own contact details (phone, address) for the settings screen. */
+/**
+ * Looks the signed-in account up again. A collector whose exhibitor request was
+ * approved gets the exhibitor session back without signing out.
+ */
+export function refreshSession(token: string): Promise<{ token: string; user: User }> {
+  return fetchJson(`${BASE}/auth/session`, { method: 'POST', headers: getAuthHeaders(token) });
+}
+
 export function fetchMyProfile(token: string): Promise<{ phone?: string | null; address?: string | null }> {
   return fetchJson(`${BASE}/my/profile`, { headers: getAuthHeaders(token) });
 }

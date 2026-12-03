@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcrypt';
-import { sign, verify, decode, JwtPayload } from 'jsonwebtoken';
+import { sign, verify, decode, JwtPayload, SignOptions } from 'jsonwebtoken';
 import prisma from '../lib/prisma';
 import { authMiddleware, getUser, Role } from '../middleware/auth';
 import { sendEmail, buildNotificationEmail } from '../lib/mail';
@@ -30,9 +30,9 @@ function isEmail(value: unknown): value is string {
   return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
-function signSession(found: FoundAccount): string {
+function signSession(found: FoundAccount, expiresIn: string | number = SESSION_LIFETIME): string {
   const { user, role, collectorId } = found;
-  return sign({ id: user.id, email: user.email, role, collectorId }, JWT_SECRET, { expiresIn: SESSION_LIFETIME });
+  return sign({ id: user.id, email: user.email, role, collectorId }, JWT_SECRET, { expiresIn } as SignOptions);
 }
 
 /**
@@ -132,6 +132,40 @@ router.post('/auth/google', async (req: Request, res: Response) => {
     res.json({ token: signSession(found), user: toSessionUser(found, googlePicture) });
   } catch (error) {
     console.error('Google auth error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Looks the signed-in account up again and returns a fresh session, so a collector
+// whose exhibitor request was just approved gets the exhibitor session without
+// signing out. The new session ends when the old one would have, so this can't be
+// used to stay signed in forever.
+router.post('/auth/session', authMiddleware, async (req: Request, res: Response) => {
+  try {
+    const authUser = getUser(req);
+    const account = await findAccountById(authUser.role, authUser.id);
+    if (!account) {
+      res.status(401).json({ error: 'Account not found' });
+      return;
+    }
+
+    const found: FoundAccount | null = account.email
+      ? await findAccountByEmail(account.email)
+      : { user: account, role: authUser.role, collectorId: authUser.collectorId ?? null, isDualRole: false };
+    if (!found) {
+      res.status(401).json({ error: 'Account not found' });
+      return;
+    }
+
+    const secondsLeft = authUser.exp ? authUser.exp - Math.floor(Date.now() / 1000) : 0;
+    if (secondsLeft <= 0) {
+      res.status(401).json({ error: 'Invalid or expired token' });
+      return;
+    }
+
+    res.json({ token: signSession(found, secondsLeft), user: toSessionUser(found) });
+  } catch (error) {
+    console.error('Session refresh error:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
