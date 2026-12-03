@@ -1,65 +1,89 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcrypt';
-import crypto from 'crypto';
-import { sign } from 'jsonwebtoken';
+import { sign, verify, decode, JwtPayload } from 'jsonwebtoken';
 import prisma from '../lib/prisma';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, getUser, Role } from '../middleware/auth';
 import { sendEmail, buildNotificationEmail } from '../lib/mail';
+import { JWT_SECRET, GOOGLE_CLIENT_ID, primaryFrontendUrl } from '../lib/config';
+import {
+  FoundAccount,
+  MIN_PASSWORD_LENGTH,
+  findAccountByEmail,
+  findAccountById,
+  isEmailTaken,
+  setPasswordHash,
+  toSessionUser,
+} from '../lib/accounts';
 
 const router = Router();
-import { JWT_SECRET } from '../lib/config';
+
+const SESSION_LIFETIME = '24h';
+const RESET_LINK_LIFETIME = '1h';
+const PASSWORD_RULE = `Password must be at least ${MIN_PASSWORD_LENGTH} characters`;
+const ROLES: Role[] = ['admin', 'exhibitor', 'collector'];
+
+function isValidPassword(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= MIN_PASSWORD_LENGTH;
+}
+
+function isEmail(value: unknown): value is string {
+  return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function signSession(found: FoundAccount): string {
+  const { user, role, collectorId } = found;
+  return sign({ id: user.id, email: user.email, role, collectorId }, JWT_SECRET, { expiresIn: SESSION_LIFETIME });
+}
+
+/**
+ * Reset links are signed with the account's current password hash as part of the
+ * key, so a link stops working as soon as the password changes: each link works
+ * once, and an old link is useless after any password change.
+ */
+function resetLinkSecret(passwordHash: string): string {
+  return `${JWT_SECRET}:${passwordHash}`;
+}
+
+interface GoogleTokenInfo {
+  aud?: string;
+  azp?: string;
+  email?: string;
+  email_verified?: string | boolean;
+}
+
+/**
+ * Checks a Google access token with Google and returns its verified email, or null.
+ * The token must have been issued to this app's client id: a token a user gave to
+ * some other app must not sign them in here.
+ */
+export async function verifyGoogleAccessToken(accessToken: string): Promise<string | null> {
+  const infoRes = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+  );
+  if (!infoRes.ok) return null;
+  const info = (await infoRes.json()) as GoogleTokenInfo;
+  const issuedToThisApp = info.aud === GOOGLE_CLIENT_ID || info.azp === GOOGLE_CLIENT_ID;
+  const emailVerified = info.email_verified === true || info.email_verified === 'true';
+  if (!issuedToThisApp || !emailVerified || !info.email) return null;
+  return info.email;
+}
 
 router.post('/login', async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body ?? {};
 
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
       res.status(400).json({ error: 'Email and password are required' });
       return;
     }
 
-    let user: any = await prisma.admin.findUnique({ where: { email } });
-    let role = 'admin';
-    let collectorId = null;
-    let isDualRole = false;
-
-    if (!user) {
-      user = await prisma.exhibitor.findUnique({ where: { email } });
-      if (user) {
-        role = 'exhibitor';
-        const collector = await prisma.collector.findUnique({ where: { email } });
-        if (collector) {
-          collectorId = collector.id;
-          isDualRole = true;
-        }
-      }
-    }
-
-    if (!user) {
-      user = await prisma.collector.findUnique({ where: { email } });
-      if (user) {
-        role = 'collector';
-      }
-    }
-
-    if (!user || !user.password) {
+    const found = await findAccountByEmail(email);
+    if (!found || !found.user.password || !(await bcrypt.compare(password, found.user.password))) {
       res.status(401).json({ error: 'Invalid email or password' });
       return;
     }
 
-    const valid = await bcrypt.compare(password, user.password);
-    if (!valid) {
-      res.status(401).json({ error: 'Invalid email or password' });
-      return;
-    }
-
-    const token = sign(
-      { id: user.id, email: user.email, role, collectorId },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
-
-    res.json({ token, user: { id: user.id, email: user.email, name: user.name, role, profilePicture: user.profilePicture || null, bio: user.bio || null, theme: user.theme || 'light', isPendingExhibitor: user.isPendingExhibitor || false, isDualRole } });
+    res.json({ token: signSession(found), user: toSessionUser(found) });
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -68,63 +92,44 @@ router.post('/login', async (req: Request, res: Response) => {
 
 router.post('/auth/google', async (req: Request, res: Response) => {
   try {
-    const { accessToken } = req.body;
-    if (!accessToken) {
+    const { accessToken } = req.body ?? {};
+    if (typeof accessToken !== 'string' || !accessToken) {
       res.status(400).json({ error: 'Google access token is required' });
       return;
     }
 
-    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!userInfoRes.ok) {
+    const googleEmail = await verifyGoogleAccessToken(accessToken);
+    if (!googleEmail) {
       res.status(401).json({ error: 'Invalid Google token' });
       return;
     }
-    const userInfo: any = await userInfoRes.json();
 
-    const googleEmail = userInfo.email;
-    const googleName = userInfo.name || googleEmail.split('@')[0];
-    const googlePicture = userInfo.picture || null;
-
-    let user: any = await prisma.admin.findUnique({ where: { email: googleEmail } });
-    let role = 'admin';
-    let collectorId: string | null = null;
-    let isDualRole = false;
-
-    if (!user) {
-      user = await prisma.exhibitor.findUnique({ where: { email: googleEmail } });
-      if (user) role = 'exhibitor';
+    // Name and picture for new accounts. The email always comes from the verified token above.
+    let googleName = googleEmail.split('@')[0];
+    let googlePicture: string | null = null;
+    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (userInfoRes.ok) {
+      const userInfo = (await userInfoRes.json()) as { name?: string; picture?: string };
+      if (userInfo.name) googleName = userInfo.name;
+      if (userInfo.picture) googlePicture = userInfo.picture;
     }
 
-    if (!user) {
-      user = await prisma.collector.findUnique({ where: { email: googleEmail } });
-      if (user) role = 'collector';
-    }
-
-    if (!user) {
-      user = await prisma.collector.create({
-        data: {
-          name: googleName,
-          email: googleEmail,
-          profilePicture: googlePicture,
-        },
-      });
-      role = 'collector';
-      collectorId = user.id;
-    } else {
-      if (role === 'collector') {
-        collectorId = user.id;
+    let found = await findAccountByEmail(googleEmail);
+    if (!found) {
+      const admin = await prisma.admin.findFirst({ select: { collectorRegistrationEnabled: true } });
+      if (admin?.collectorRegistrationEnabled === false) {
+        res.status(403).json({ error: 'Collector registration is currently disabled by the admin.' });
+        return;
       }
+      const created = await prisma.collector.create({
+        data: { name: googleName, email: googleEmail, profilePicture: googlePicture },
+      });
+      found = { user: created, role: 'collector', collectorId: null, isDualRole: false };
     }
 
-    const token = sign(
-      { id: user.id, email: user.email, role, collectorId },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
-
-    res.json({ token, user: { id: user.id, email: user.email, name: user.name, role, profilePicture: user.profilePicture || googlePicture, bio: user.bio || null, theme: user.theme || 'light', isPendingExhibitor: user.isPendingExhibitor || false, isDualRole } });
+    res.json({ token: signSession(found), user: toSessionUser(found, googlePicture) });
   } catch (error) {
     console.error('Google auth error:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -133,12 +138,12 @@ router.post('/auth/google', async (req: Request, res: Response) => {
 
 router.post('/auth/theme', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const { theme } = req.body;
+    const { theme } = req.body ?? {};
     if (!theme || !['light', 'dark'].includes(theme)) {
       res.status(400).json({ error: 'Theme must be "light" or "dark"' });
       return;
     }
-    const authUser = (req as any).user as { id: string; email: string; role: string };
+    const authUser = getUser(req);
 
     if (authUser.role === 'admin') {
       await prisma.admin.update({ where: { id: authUser.id }, data: { theme } });
@@ -163,18 +168,22 @@ router.post('/register/collector', async (req: Request, res: Response) => {
       return;
     }
 
-    const { name, email, password, phone, address } = req.body;
+    const { name, email, password, phone, address } = req.body ?? {};
 
-    if (!name || !email || !password) {
+    if (typeof name !== 'string' || !name.trim() || !email || !password) {
       res.status(400).json({ error: 'Name, email, and password are required' });
       return;
     }
+    if (!isEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address' });
+      return;
+    }
+    if (!isValidPassword(password)) {
+      res.status(400).json({ error: PASSWORD_RULE });
+      return;
+    }
 
-    const existingAdmin = await prisma.admin.findUnique({ where: { email } });
-    const existingCollector = await prisma.collector.findUnique({ where: { email } });
-    const existingExhibitor = await prisma.exhibitor.findUnique({ where: { email } });
-
-    if (existingAdmin || existingCollector || existingExhibitor) {
+    if (await isEmailTaken(email)) {
       res.status(409).json({ error: 'Email already in use' });
       return;
     }
@@ -182,16 +191,17 @@ router.post('/register/collector', async (req: Request, res: Response) => {
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const newCollector = await prisma.collector.create({
-      data: { name, email, password: hashedPassword, phone, address },
+      data: {
+        name: name.trim(),
+        email,
+        password: hashedPassword,
+        phone: typeof phone === 'string' ? phone : undefined,
+        address: typeof address === 'string' ? address : undefined,
+      },
     });
 
-    const token = sign(
-      { id: newCollector.id, email: newCollector.email, role: 'collector' },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
-
-    res.status(201).json({ token, user: { id: newCollector.id, email: newCollector.email, name: newCollector.name, role: 'collector', profilePicture: newCollector.profilePicture || null, bio: newCollector.bio || null, theme: newCollector.theme || 'light', isPendingExhibitor: newCollector.isPendingExhibitor || false } });
+    const found: FoundAccount = { user: newCollector, role: 'collector', collectorId: null, isDualRole: false };
+    res.status(201).json({ token: signSession(found), user: toSessionUser(found) });
   } catch (error) {
     console.error('Registration error:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -200,26 +210,18 @@ router.post('/register/collector', async (req: Request, res: Response) => {
 
 router.post('/auth/change-password', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const { oldPassword, newPassword } = req.body;
-    if (!oldPassword || !newPassword) {
+    const { oldPassword, newPassword } = req.body ?? {};
+    if (typeof oldPassword !== 'string' || !oldPassword || !newPassword) {
       res.status(400).json({ error: 'Old password and new password are required' });
       return;
     }
-    if (newPassword.length < 6) {
-      res.status(400).json({ error: 'New password must be at least 6 characters' });
+    if (!isValidPassword(newPassword)) {
+      res.status(400).json({ error: PASSWORD_RULE });
       return;
     }
 
-    const authUser = (req as any).user as { id: string; email: string; role: string };
-    let user: any = null;
-
-    if (authUser.role === 'admin') {
-      user = await prisma.admin.findUnique({ where: { id: authUser.id } });
-    } else if (authUser.role === 'exhibitor') {
-      user = await prisma.exhibitor.findUnique({ where: { id: authUser.id } });
-    } else if (authUser.role === 'collector') {
-      user = await prisma.collector.findUnique({ where: { id: authUser.id } });
-    }
+    const authUser = getUser(req);
+    const user = await findAccountById(authUser.role, authUser.id);
 
     if (!user || !user.password) {
       res.status(401).json({ error: 'Invalid credentials' });
@@ -232,15 +234,7 @@ router.post('/auth/change-password', authMiddleware, async (req: Request, res: R
       return;
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-
-    if (authUser.role === 'admin') {
-      await prisma.admin.update({ where: { id: authUser.id }, data: { password: hashedPassword } });
-    } else if (authUser.role === 'exhibitor') {
-      await prisma.exhibitor.update({ where: { id: authUser.id }, data: { password: hashedPassword } });
-    } else if (authUser.role === 'collector') {
-      await prisma.collector.update({ where: { id: authUser.id }, data: { password: hashedPassword } });
-    }
+    await setPasswordHash(authUser.role, authUser.id, await bcrypt.hash(newPassword, 10));
 
     res.json({ message: 'Password changed successfully' });
   } catch (error) {
@@ -251,19 +245,19 @@ router.post('/auth/change-password', authMiddleware, async (req: Request, res: R
 
 router.post('/auth/change-email', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const { newEmail } = req.body;
+    const { newEmail } = req.body ?? {};
     if (!newEmail) {
       res.status(400).json({ error: 'New email is required' });
       return;
     }
+    if (!isEmail(newEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address' });
+      return;
+    }
 
-    const authUser = (req as any).user as { id: string; email: string; role: string };
+    const authUser = getUser(req);
 
-    const existingAdmin = await prisma.admin.findUnique({ where: { email: newEmail } });
-    const existingCollector = await prisma.collector.findUnique({ where: { email: newEmail } });
-    const existingExhibitor = await prisma.exhibitor.findUnique({ where: { email: newEmail } });
-
-    if (existingAdmin || existingCollector || existingExhibitor) {
+    if (await isEmailTaken(newEmail)) {
       res.status(409).json({ error: 'Email already in use' });
       return;
     }
@@ -291,56 +285,85 @@ router.post('/auth/change-email', authMiddleware, async (req: Request, res: Resp
   }
 });
 
+// Emails a link to set a new password. The current password keeps working until
+// the link is used, so nobody can lock another person out by entering their email.
 router.post('/forgot-password', async (req: Request, res: Response) => {
+  const genericReply = { message: 'If that email exists, a password reset link has been sent.' };
   try {
-    const { email } = req.body;
-    if (!email) {
+    const { email } = req.body ?? {};
+    if (typeof email !== 'string' || !email) {
       res.status(400).json({ error: 'Email is required' });
       return;
     }
 
-    let user: any = await prisma.admin.findUnique({ where: { email } });
-    let role: string | null = user ? 'admin' : null;
-
-    if (!user) {
-      user = await prisma.exhibitor.findUnique({ where: { email } });
-      role = user ? 'exhibitor' : null;
-    }
-
-    if (!user) {
-      user = await prisma.collector.findUnique({ where: { email } });
-      role = user ? 'collector' : null;
-    }
-
-    if (!user || !user.password) {
-      res.json({ message: 'If that email exists, a new password has been sent.' });
+    const found = await findAccountByEmail(email);
+    // Accounts made with Google have no password to reset.
+    if (!found || !found.user.password) {
+      res.json(genericReply);
       return;
     }
 
-    const newPassword = crypto.randomBytes(6).toString('hex');
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-
-    if (role === 'admin') {
-      await prisma.admin.update({ where: { id: user.id }, data: { password: hashedPassword } });
-    } else if (role === 'exhibitor') {
-      await prisma.exhibitor.update({ where: { id: user.id }, data: { password: hashedPassword } });
-    } else if (role === 'collector') {
-      await prisma.collector.update({ where: { id: user.id }, data: { password: hashedPassword } });
-    }
+    const token = sign(
+      { id: found.user.id, role: found.role, purpose: 'reset' },
+      resetLinkSecret(found.user.password),
+      { expiresIn: RESET_LINK_LIFETIME }
+    );
+    const link = `${primaryFrontendUrl()}/?reset=${encodeURIComponent(token)}`;
 
     const { subject, html } = buildNotificationEmail(
-      'Password Reset',
-      `Your password has been reset. Here is your new temporary password:<br/><br/>
-       <div style="background:#18181b;color:white;padding:12px 20px;border-radius:8px;font-size:24px;font-weight:800;letter-spacing:2px;text-align:center;font-family:monospace;">${newPassword}</div><br/>
-       Please sign in and change your password immediately.`,
-      user.name
+      'Reset your password',
+      `Someone asked to reset the password for your Ggallery account. If it was you, use the button below within 1 hour:<br/><br/>
+       <a href="${link}" style="display:inline-block;background:#18181b;color:white;padding:12px 20px;border-radius:8px;font-weight:700;text-decoration:none;">Set a new password</a><br/><br/>
+       If you didn't ask for this, ignore this email. Your password stays the same.`,
+      found.user.name
     );
 
     sendEmail([email], subject, html).catch(err => console.error('Forgot password async email error:', err));
 
-    res.json({ message: 'If that email exists, a new password has been sent.' });
+    res.json(genericReply);
   } catch (error) {
     console.error('Forgot password error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.post('/reset-password', async (req: Request, res: Response) => {
+  const invalidLink = 'This reset link is invalid or has expired. Please request a new one.';
+  try {
+    const { token, newPassword } = req.body ?? {};
+    if (typeof token !== 'string' || !token) {
+      res.status(400).json({ error: invalidLink });
+      return;
+    }
+    if (!isValidPassword(newPassword)) {
+      res.status(400).json({ error: PASSWORD_RULE });
+      return;
+    }
+
+    // Read who the link is for, then check its signature against that account's current password.
+    const claims = decode(token) as JwtPayload | null;
+    const role = claims?.role as Role | undefined;
+    if (!claims || claims.purpose !== 'reset' || typeof claims.id !== 'string' || !role || !ROLES.includes(role)) {
+      res.status(400).json({ error: invalidLink });
+      return;
+    }
+
+    const account = await findAccountById(role, claims.id);
+    if (!account?.password) {
+      res.status(400).json({ error: invalidLink });
+      return;
+    }
+    try {
+      verify(token, resetLinkSecret(account.password));
+    } catch {
+      res.status(400).json({ error: invalidLink });
+      return;
+    }
+
+    await setPasswordHash(role, account.id, await bcrypt.hash(newPassword, 10));
+    res.json({ message: 'Your password has been changed. You can sign in now.' });
+  } catch (error) {
+    console.error('Reset password error:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

@@ -1,14 +1,24 @@
 import { Router, Request, Response } from 'express';
-import { authMiddleware } from '../middleware/auth';
+import { Prisma } from '@prisma/client';
+import { authMiddleware, getUser, requireRole } from '../middleware/auth';
 import prisma from '../lib/prisma';
-import { sendEmail, buildNotificationEmail } from '../lib/mail';
+import { sendEmail, buildNotificationEmail, escapeHtml } from '../lib/mail';
+import { artworkIncludes, pick } from '../lib/safeFields';
 
 const router = Router();
 
-const artworkIncludes = {
-  exhibitor: true,
-  contributors: { include: { exhibitor: { select: { id: true, name: true } } } },
-};
+/** Fields an exhibitor may change on their own artwork. `exhibitorId` is never one of them. */
+const EDITABLE_ARTWORK_FIELDS = [
+  'title', 'type', 'style', 'description', 'price', 'imageUrl', 'media', 'status', 'yearCreated', 'attributes',
+] as const;
+
+/** Statuses only the server sets: deleting goes through DELETE, and new listings start unpaid. */
+const RESERVED_STATUSES = ['Deleted', 'Pending Payment'];
+
+/** True if the value is a list of ids (strings). An empty list counts. */
+export function isIdList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string' && v.length > 0);
+}
 
 router.get('/artworks', authMiddleware, async (_req: Request, res: Response) => {
   try {
@@ -41,51 +51,48 @@ router.get('/artworks/:id', authMiddleware, async (req: Request, res: Response) 
   }
 });
 
-router.post('/artworks', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    const { contributorIds, ...data } = req.body as any;
-    const artwork = await prisma.artwork.create({
-      data: {
-        ...data,
-        contributors: contributorIds?.length
-          ? { create: contributorIds.map((exhibitorId: string) => ({ exhibitorId })) }
-          : undefined,
-      },
-      include: artworkIncludes,
-    });
-    res.status(201).json(artwork);
-  } catch (error) {
-    console.error('Error creating artwork:', error);
-    res.status(500).json({ error: 'Failed to create artwork' });
-  }
-});
+// New artworks are created only through POST /payments/confirm-and-create, after the listing fee.
 
-router.put('/artworks/:id', authMiddleware, async (req: Request, res: Response) => {
+router.put('/artworks/:id', authMiddleware, requireRole('exhibitor'), async (req: Request, res: Response) => {
   try {
-    const { contributorIds, ...data } = req.body as any;
     const id = req.params.id as string;
+    const user = getUser(req);
 
     const existing = await prisma.artwork.findUnique({
       where: { id },
-      select: { status: true, title: true },
+      select: { status: true, title: true, exhibitorId: true },
     });
-    if (!existing) { res.status(404).json({ error: 'Artwork not found' }); return; }
+    if (!existing || existing.status === 'Deleted') { res.status(404).json({ error: 'Artwork not found' }); return; }
+    if (existing.exhibitorId !== user.id) {
+      res.status(403).json({ error: 'You can only edit your own artworks' });
+      return;
+    }
+
+    const data = pick(req.body, EDITABLE_ARTWORK_FIELDS);
+    if (typeof data.status === 'string' && RESERVED_STATUSES.includes(data.status)) {
+      res.status(400).json({ error: `Status cannot be set to "${data.status}" here` });
+      return;
+    }
+    const rawContributorIds: unknown = req.body?.contributorIds;
+    if (rawContributorIds !== undefined && !isIdList(rawContributorIds)) {
+      res.status(400).json({ error: 'contributorIds must be a list of exhibitor ids' });
+      return;
+    }
+    const contributorIds = rawContributorIds as string[] | undefined;
 
     const artwork = await prisma.$transaction(async (tx) => {
       if (contributorIds !== undefined) {
         await tx.artworkContributor.deleteMany({ where: { artworkId: id } });
-        if (contributorIds.length > 0) {
+        const others = [...new Set(contributorIds)].filter((cId) => cId !== user.id);
+        if (others.length > 0) {
           await tx.artworkContributor.createMany({
-            data: contributorIds.map((exhibitorId: string) => ({
-              artworkId: id,
-              exhibitorId,
-            })),
+            data: others.map((exhibitorId) => ({ artworkId: id, exhibitorId })),
           });
         }
       }
       return tx.artwork.update({
         where: { id },
-        data,
+        data: data as Prisma.ArtworkUpdateInput,
         include: artworkIncludes,
       });
     });
@@ -115,7 +122,7 @@ router.put('/artworks/:id', authMiddleware, async (req: Request, res: Response) 
           });
           const { subject, html } = buildNotificationEmail(
             'Artwork Sold',
-            `The artwork "${artwork.title}" that you were interested in has been sold.`,
+            `The artwork "${escapeHtml(artwork.title)}" that you were interested in has been sold.`,
           );
           await sendEmail(collectors.map(c => c.email!).filter(Boolean), subject, html);
         } catch (err) {
@@ -131,14 +138,18 @@ router.put('/artworks/:id', authMiddleware, async (req: Request, res: Response) 
   }
 });
 
-router.delete('/artworks/:id', authMiddleware, async (req: Request, res: Response) => {
+router.delete('/artworks/:id', authMiddleware, requireRole('exhibitor'), async (req: Request, res: Response) => {
   try {
     const id = req.params.id as string;
     const artwork = await prisma.artwork.findUnique({
       where: { id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, exhibitorId: true },
     });
-    if (!artwork) { res.status(404).json({ error: 'Artwork not found' }); return; }
+    if (!artwork || artwork.status === 'Deleted') { res.status(404).json({ error: 'Artwork not found' }); return; }
+    if (artwork.exhibitorId !== getUser(req).id) {
+      res.status(403).json({ error: 'You can only delete your own artworks' });
+      return;
+    }
     if (artwork.status === 'Sold') {
       res.status(400).json({ error: 'Cannot delete a sold artwork' });
       return;

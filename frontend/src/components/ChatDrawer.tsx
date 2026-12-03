@@ -3,7 +3,7 @@ import type { Message, User } from '../types';
 import { sendMessage, fetchConversation } from '../api';
 import ExhibitorProfileView from './ExhibitorProfileView';
 import ChatThreadView from './ChatThreadView';
-import { io } from 'socket.io-client';
+import { connectSocket } from '../lib/socket';
 
 interface ChatDrawerProps {
   token: string;
@@ -47,9 +47,8 @@ export default function ChatDrawer({
 
   useEffect(() => {
     load();
-    const socket = io(import.meta.env.VITE_API_URL || 'http://localhost:3001');
-    socket.emit('join', user.id);
-    
+    const socket = connectSocket(token);
+
     socket.on('newMessage', (msg: Message) => {
       // Only append if it belongs to this conversation
       if (
@@ -66,7 +65,7 @@ export default function ChatDrawer({
     return () => {
       socket.disconnect();
     };
-  }, [exhibitorId, user.id]);
+  }, [exhibitorId, user.id, token]);
 
   const handleSend = async (content: string) => {
     const msg = await sendMessage(token, {

@@ -7,7 +7,7 @@ on:
 
 jobs:
   backend:
-    name: Backend type-check
+    name: Backend type-check and tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -23,6 +23,8 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npx prisma generate
       - run: npx tsc --noEmit
+      # Permission tests (database and email are mocked)
+      - run: npm test
 
   frontend:
     name: Frontend build

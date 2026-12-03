@@ -15,6 +15,8 @@ import { useToast } from './components/Toast';
 export default function App() {
   const { theme, setTheme } = useTheme();
   const [view, setView] = useState<View>(() => {
+    // A password reset email links to /?reset=<token>; the sign-in page handles it.
+    if (new URLSearchParams(window.location.search).has('reset')) return 'login';
     const savedView = localStorage.getItem('ggallery_view');
     if (savedView === 'gallery') return 'gallery';
     return 'landing';

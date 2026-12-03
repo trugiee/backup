@@ -1,14 +1,24 @@
 import { Router, Request, Response } from 'express';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, requireRole } from '../middleware/auth';
 import prisma from '../lib/prisma';
+import { pick, publicCollectorSelect } from '../lib/safeFields';
 
+// Sale records are kept by the admin. Collectors read their own through GET /my/sold-artworks.
 const router = Router();
 
-router.get('/sold-artworks', authMiddleware, async (_req: Request, res: Response) => {
+const SALE_FIELDS = ['collectorId', 'artworkId', 'artworkTitle', 'salePrice', 'saleDate', 'notes'] as const;
+const saleIncludes = {
+  collector: { select: publicCollectorSelect },
+  artwork: { select: { id: true, title: true, imageUrl: true, exhibitorId: true } },
+};
+
+router.use('/sold-artworks', authMiddleware, requireRole('admin'));
+
+router.get('/sold-artworks', async (_req: Request, res: Response) => {
   try {
     const sales = await prisma.soldArtwork.findMany({
       orderBy: { saleDate: 'desc' },
-      include: { collector: true, artwork: true },
+      include: saleIncludes,
     });
     res.json(sales);
   } catch (error) {
@@ -17,11 +27,11 @@ router.get('/sold-artworks', authMiddleware, async (_req: Request, res: Response
   }
 });
 
-router.post('/sold-artworks', authMiddleware, async (req: Request, res: Response) => {
+router.post('/sold-artworks', async (req: Request, res: Response) => {
   try {
     const sale = await prisma.soldArtwork.create({
-      data: req.body as any,
-      include: { collector: true, artwork: true },
+      data: pick(req.body, SALE_FIELDS) as any,
+      include: saleIncludes,
     });
     res.status(201).json(sale);
   } catch (error) {
@@ -30,11 +40,12 @@ router.post('/sold-artworks', authMiddleware, async (req: Request, res: Response
   }
 });
 
-router.put('/sold-artworks/:id', authMiddleware, async (req: Request, res: Response) => {
+router.put('/sold-artworks/:id', async (req: Request, res: Response) => {
   try {
     const sale = await prisma.soldArtwork.update({
       where: { id: req.params.id as string },
-      data: req.body as any,
+      data: pick(req.body, SALE_FIELDS) as any,
+      include: saleIncludes,
     });
     res.json(sale);
   } catch (error) {
@@ -43,7 +54,7 @@ router.put('/sold-artworks/:id', authMiddleware, async (req: Request, res: Respo
   }
 });
 
-router.delete('/sold-artworks/:id', authMiddleware, async (req: Request, res: Response) => {
+router.delete('/sold-artworks/:id', async (req: Request, res: Response) => {
   try {
     await prisma.soldArtwork.delete({ where: { id: req.params.id as string } });
     res.json({ message: 'Sold artwork record deleted' });

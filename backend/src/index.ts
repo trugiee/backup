@@ -23,13 +23,19 @@ import aiRoutes from './routes/ai';
 import reportRoutes from './routes/reports';
 import appUpdateRoutes from './routes/appUpdate';
 import prisma from './lib/prisma';
+import multer from 'multer';
+import { UploadRejectedError } from './lib/upload';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
 // Behind a TLS-terminating proxy the OTA endpoint must hand back an https bundle
 // URL, otherwise req.protocol reports http and the download is blocked.
-app.set('trust proxy', true);
+// Trust only as many proxies as actually sit in front of the server (default 1).
+// `true` would trust any X-Forwarded-For a client sends, so the rate limits below
+// could be dodged by faking a new IP on every request.
+const trustProxyHops = Number.parseInt(process.env.TRUST_PROXY_HOPS ?? '1', 10);
+app.set('trust proxy', Number.isNaN(trustProxyHops) ? 1 : trustProxyHops);
 
 // Browsers may only call the API from these origins. Set FRONTEND_URL (comma
 // separated for several sites). The Android app's WebView origins are always allowed.
@@ -72,7 +78,15 @@ const authLimiter = rateLimit({
   message: { error: 'Too many attempts. Please try again in a few minutes.' },
 });
 app.use(
-  ['/api/login', '/api/auth/google', '/api/register', '/api/forgot-password', '/api/auth/change-password'],
+  [
+    '/api/login',
+    '/api/auth/google',
+    '/api/register',
+    '/api/forgot-password',
+    '/api/reset-password',
+    '/api/auth/change-password',
+    '/api/auth/change-email',
+  ],
   authLimiter
 );
 
@@ -120,8 +134,14 @@ app.use('/api', aiRoutes);
 app.use('/api', reportRoutes);
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  // Upload problems (file too big, wrong type) are the client's to fix, so say what went wrong.
+  if (err instanceof multer.MulterError || err instanceof UploadRejectedError) {
+    res.status(400).json({ error: err.message });
+    return;
+  }
   console.error('Unhandled error:', err);
-  res.status(500).json({ error: err.message || 'Internal server error' });
+  // Internal error details stay in the server log, not in the response.
+  res.status(500).json({ error: 'Internal server error' });
 });
 
 if (process.env.NODE_ENV === 'production') {
@@ -135,6 +155,7 @@ if (process.env.NODE_ENV === 'production') {
 
 import http from 'http';
 import { Server } from 'socket.io';
+import { setUpRealtime } from './lib/realtime';
 
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -146,20 +167,8 @@ const io = new Server(server, {
 
 app.set('io', io);
 
-io.on('connection', (socket) => {
-  console.log('A user connected:', socket.id);
-  
-  socket.on('join', (userId) => {
-    if (userId) {
-      socket.join(userId);
-      console.log(`Socket ${socket.id} joined room ${userId}`);
-    }
-  });
-
-  socket.on('disconnect', () => {
-    console.log('User disconnected:', socket.id);
-  });
-});
+// Sockets must log in with the session token; the server puts each one in its own user's rooms.
+setUpRealtime(io);
 
 server.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);

@@ -1,6 +1,15 @@
 import { useState } from 'react';
-import { login, registerCollector, forgotPassword } from '../api';
+import { login, registerCollector, forgotPassword, resetPassword, MIN_PASSWORD_LENGTH } from '../api';
 import type { User } from '../types';
+
+/** The token from a password reset link (`/?reset=<token>`), if the page was opened from one. */
+function readResetToken(): string {
+  return new URLSearchParams(window.location.search).get('reset') || '';
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return (err instanceof Error && err.message) || fallback;
+}
 
 declare global {
   interface Window {
@@ -45,6 +54,45 @@ export default function AuthPage({ onAuth }: AuthPageProps) {
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
+  const [resetToken, setResetToken] = useState(readResetToken);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetLoading, setResetLoading] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetDone, setResetDone] = useState(false);
+
+  const closeResetDialog = () => {
+    setResetToken('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setResetError('');
+    setResetDone(false);
+    // Drop the token from the address bar so a reload doesn't reopen the dialog.
+    window.history.replaceState({}, '', window.location.pathname);
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetError('');
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      setResetError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setResetError('The passwords do not match');
+      return;
+    }
+    setResetLoading(true);
+    try {
+      await resetPassword(resetToken, newPassword);
+      setResetDone(true);
+      setIsRegisterMode(false);
+    } catch (err) {
+      setResetError(errorMessage(err, 'Could not change the password. Please try again.'));
+    } finally {
+      setResetLoading(false);
+    }
+  };
 
  const handleLogin = async (e: React.FormEvent) => {
  e.preventDefault();
@@ -53,8 +101,8 @@ export default function AuthPage({ onAuth }: AuthPageProps) {
  try {
  const data = await login(email, password);
  onAuth(data.token, data.user);
- } catch {
- setError('Network error. Please try again.');
+ } catch (err) {
+ setError(errorMessage(err, 'Network error. Please try again.'));
  } finally {
  setLoading(false);
  }
@@ -73,8 +121,8 @@ export default function AuthPage({ onAuth }: AuthPageProps) {
  address: regAddress,
  });
  onAuth(data.token, data.user);
- } catch {
- setError('Network error. Please try again.');
+ } catch (err) {
+ setError(errorMessage(err, 'Network error. Please try again.'));
  } finally {
  setLoading(false);
  }
@@ -195,7 +243,8 @@ export default function AuthPage({ onAuth }: AuthPageProps) {
   value={regPassword}
   onChange={(e) => setRegPassword(e.target.value)}
   className="w-full bg-zinc-50 border border-zinc-200 rounded-xl sm:rounded-2xl px-4 sm:px-5 py-3 sm:py-4 pr-10 sm:pr-12 text-sm sm:text-base text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-4 focus:ring-zinc-900/10 focus:border-zinc-900 transition-all duration-300"
-  placeholder="••••••••"
+  placeholder="At least 8 characters"
+  minLength={MIN_PASSWORD_LENGTH}
   required
   />
   <button
@@ -458,7 +507,7 @@ export default function AuthPage({ onAuth }: AuthPageProps) {
             {forgotSent ? (
               <>
                 <p className="text-zinc-500 dark:text-zinc-400 text-sm text-center mb-6">
-                  If that email exists, a new password has been sent. Check your inbox and spam folder.
+                  If that email exists, we've sent a link to set a new password. It works for 1 hour. Check your inbox and spam folder.
                 </p>
                 <button
                   onClick={() => setShowForgotPassword(false)}
@@ -470,7 +519,7 @@ export default function AuthPage({ onAuth }: AuthPageProps) {
             ) : (
               <form onSubmit={handleForgotPassword}>
                 <p className="text-zinc-500 dark:text-zinc-400 text-sm text-center mb-5">
-                  Enter your email and we'll send you a new temporary password.
+                  Enter your email and we'll send you a link to set a new password.
                 </p>
                 <input
                   type="email"
@@ -493,6 +542,78 @@ export default function AuthPage({ onAuth }: AuthPageProps) {
                   ) : (
                     'Send Reset Email'
                   )}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {resetToken && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-sm p-4">
+          <div className="bg-white dark:bg-zinc-900 rounded-3xl p-8 max-w-sm w-full shadow-2xl border border-zinc-100 dark:border-zinc-800 animate-in fade-in zoom-in-95 duration-200">
+            <div className="w-14 h-14 bg-zinc-100 dark:bg-zinc-800 rounded-full flex items-center justify-center mx-auto mb-5">
+              <svg className="w-7 h-7 text-zinc-900 dark:text-zinc-100" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" /></svg>
+            </div>
+            <h2 className="text-xl font-black text-zinc-900 dark:text-zinc-100 mb-2 tracking-tight text-center">Set a New Password</h2>
+            {resetDone ? (
+              <>
+                <p className="text-zinc-500 dark:text-zinc-400 text-sm text-center mb-6">
+                  Your password has been changed. Sign in with your new password.
+                </p>
+                <button
+                  onClick={closeResetDialog}
+                  className="w-full px-4 py-3 rounded-xl bg-zinc-900 text-white font-bold hover:bg-black shadow-lg shadow-zinc-900/20 transition-all"
+                >
+                  Sign In
+                </button>
+              </>
+            ) : (
+              <form onSubmit={handleResetPassword}>
+                <p className="text-zinc-500 dark:text-zinc-400 text-sm text-center mb-5">
+                  Choose a new password of at least {MIN_PASSWORD_LENGTH} characters.
+                </p>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                  className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-xl px-4 py-3 text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500 transition-all mb-3"
+                  placeholder="New password"
+                  autoComplete="new-password"
+                  minLength={MIN_PASSWORD_LENGTH}
+                  required
+                />
+                <input
+                  type="password"
+                  value={confirmNewPassword}
+                  onChange={e => setConfirmNewPassword(e.target.value)}
+                  className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-xl px-4 py-3 text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500 transition-all mb-3"
+                  placeholder="Repeat new password"
+                  autoComplete="new-password"
+                  minLength={MIN_PASSWORD_LENGTH}
+                  required
+                />
+                {resetError && <p className="text-red-500 text-xs text-center mb-3">{resetError}</p>}
+                <button
+                  type="submit"
+                  disabled={resetLoading}
+                  className="w-full px-4 py-3 rounded-xl bg-zinc-900 text-white font-bold hover:bg-black shadow-lg shadow-zinc-900/20 transition-all disabled:opacity-50 mt-2"
+                >
+                  {resetLoading ? (
+                    <span className="flex items-center justify-center gap-2">
+                      <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      Saving...
+                    </span>
+                  ) : (
+                    'Change Password'
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeResetDialog}
+                  className="w-full mt-3 text-xs font-semibold text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+                >
+                  Cancel
                 </button>
               </form>
             )}

@@ -37,12 +37,23 @@ export async function sendEmail(
   }
 }
 
+/** Makes user-typed text (names, titles) safe to put inside email HTML. */
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** `message` is HTML; escape any user-typed text in it with escapeHtml first. */
 export function buildNotificationEmail(
   title: string,
   message: string,
   userName?: string
 ): { subject: string; html: string } {
-  const greeting = userName ? `<p>Hi ${userName},</p>` : '<p>Hi,</p>';
+  const greeting = userName ? `<p>Hi ${escapeHtml(userName)},</p>` : '<p>Hi,</p>';
   return {
     subject: `[Ggallery] ${title}`,
     html: `

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import type { User } from '../types';
-import { changePassword, changeEmail, uploadImage, updateCollector, updateExhibitor, updateTheme, submitReport } from '../api';
+import { changePassword, changeEmail, uploadImage, updateCollector, updateExhibitor, updateTheme, submitReport, fetchMyProfile, MIN_PASSWORD_LENGTH } from '../api';
 import { useTheme } from '../theme';
 
 interface SettingsModalProps {
@@ -81,11 +81,7 @@ export default function SettingsModal({ user, token, setUser, onClose }: Setting
   useEffect(() => {
     const fetchExtra = async () => {
       try {
-        const res = await fetch(
-          user.role === 'exhibitor' ? `/api/exhibitors/${user.id}` : `/api/collectors/${user.id}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        const data = await res.json();
+        const data = await fetchMyProfile(token);
         if (data.phone) setPhone(data.phone);
         if (data.address) setAddress(data.address);
       } catch {
@@ -172,7 +168,7 @@ export default function SettingsModal({ user, token, setUser, onClose }: Setting
   const handleChangePassword = async () => {
     if (!oldPassword) { setPasswordError('Current password is required'); return; }
     if (!newPassword) { setPasswordError('New password is required'); return; }
-    if (newPassword.length < 6) { setPasswordError('Password must be at least 6 characters'); return; }
+    if (newPassword.length < MIN_PASSWORD_LENGTH) { setPasswordError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`); return; }
     if (newPassword !== confirmPassword) { setPasswordError('Passwords do not match'); return; }
     setSavingPassword(true);
     setPasswordMsg('');

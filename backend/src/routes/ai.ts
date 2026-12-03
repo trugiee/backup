@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import prisma from '../lib/prisma';
 
@@ -8,7 +9,9 @@ const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
 async function buildGalleryContext(): Promise<string> {
   const [artworks, exhibitors, soldCount] = await Promise.all([
+    // Only artworks visitors can see: no deleted or unpaid listings.
     prisma.artwork.findMany({
+      where: { status: { in: ['Available', 'Sold'] } },
       take: 100,
       orderBy: { createdAt: 'desc' },
       include: { exhibitor: { select: { name: true } } },
@@ -49,11 +52,29 @@ async function buildGalleryContext(): Promise<string> {
   return ctx;
 }
 
-router.post('/ai/chat', async (req: Request, res: Response) => {
+/** Limits on what one visitor can send, so the public chat can't run up the Gemini bill. */
+const MAX_MESSAGE_CHARS = 1000;
+const MAX_HISTORY_TURNS = 10;
+
+// The chat is open to signed-out visitors on the landing page, so it gets its own
+// per-IP limit: 20 messages per 15 minutes.
+const aiChatLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'The curator needs a short break. Please try again in a few minutes.' },
+});
+
+router.post('/ai/chat', aiChatLimiter, async (req: Request, res: Response) => {
   try {
-    const { message, history } = req.body;
+    const { message, history } = req.body ?? {};
     if (!message || typeof message !== 'string') {
       res.status(400).json({ error: 'Message is required' });
+      return;
+    }
+    if (message.length > MAX_MESSAGE_CHARS) {
+      res.status(400).json({ error: `Please keep messages under ${MAX_MESSAGE_CHARS} characters` });
       return;
     }
 
@@ -78,11 +99,11 @@ ${galleryContext}`;
     const contents: { role: 'user' | 'model'; parts: { text: string }[] }[] = [];
 
     if (Array.isArray(history)) {
-      for (const h of history) {
-        if (h.role === 'user' || h.role === 'assistant') {
+      for (const h of history.slice(-MAX_HISTORY_TURNS)) {
+        if ((h?.role === 'user' || h?.role === 'assistant') && typeof h.text === 'string') {
           contents.push({
             role: h.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: h.text }],
+            parts: [{ text: h.text.slice(0, MAX_MESSAGE_CHARS * 2) }],
           });
         }
       }
@@ -96,7 +117,7 @@ ${galleryContext}`;
     res.json({ reply: text });
   } catch (err: any) {
     console.error('AI chat error:', err?.message || err);
-    res.status(500).json({ error: err?.message || 'AI chat failed' });
+    res.status(500).json({ error: 'The curator is unavailable right now. Please try again later.' });
   }
 });
 

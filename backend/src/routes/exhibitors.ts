@@ -1,8 +1,13 @@
 import { Router, Request, Response } from 'express';
-import { authMiddleware } from '../middleware/auth';
+import { Prisma } from '@prisma/client';
+import { authMiddleware, getUser, requireRole } from '../middleware/auth';
 import prisma from '../lib/prisma';
+import { pick } from '../lib/safeFields';
 
 const router = Router();
+
+/** Profile fields a user may change on their own account. */
+export const EDITABLE_PROFILE_FIELDS = ['name', 'bio', 'profilePicture', 'phone', 'address'] as const;
 
 router.get('/exhibitors/:id/profile', async (req: Request, res: Response) => {
   try {
@@ -39,11 +44,12 @@ router.get('/exhibitors/:id/profile', async (req: Request, res: Response) => {
   }
 });
 
+// Used by the contributor picker on the artwork forms.
 router.get('/exhibitors', authMiddleware, async (_req: Request, res: Response) => {
   try {
     const exhibitors = await prisma.exhibitor.findMany({
       orderBy: { name: 'asc' },
-      select: { id: true, name: true, email: true, profilePicture: true },
+      select: { id: true, name: true, profilePicture: true },
     });
     res.json(exhibitors);
   } catch (error) {
@@ -52,36 +58,28 @@ router.get('/exhibitors', authMiddleware, async (_req: Request, res: Response) =
   }
 });
 
-router.post('/exhibitors', authMiddleware, async (req: Request, res: Response) => {
+// An exhibitor edits their own profile. Email and password have their own routes.
+router.put('/exhibitors/:id', authMiddleware, requireRole('exhibitor'), async (req: Request, res: Response) => {
   try {
-    const exhibitor = await prisma.exhibitor.create({ data: req.body as any });
-    res.status(201).json(exhibitor);
-  } catch (error) {
-    console.error('Error creating exhibitor:', error);
-    res.status(500).json({ error: 'Failed to create exhibitor' });
-  }
-});
-
-router.put('/exhibitors/:id', authMiddleware, async (req: Request, res: Response) => {
-  try {
+    const id = req.params.id as string;
+    if (id !== getUser(req).id) {
+      res.status(403).json({ error: 'You can only edit your own profile' });
+      return;
+    }
+    const data = pick(req.body, EDITABLE_PROFILE_FIELDS);
+    if (data.name !== undefined && (typeof data.name !== 'string' || !data.name.trim())) {
+      res.status(400).json({ error: 'Name is required' });
+      return;
+    }
     const exhibitor = await prisma.exhibitor.update({
-      where: { id: req.params.id as string },
-      data: req.body as any,
+      where: { id },
+      data: data as Prisma.ExhibitorUpdateInput,
+      select: { id: true, name: true, email: true, bio: true, profilePicture: true, phone: true, address: true },
     });
     res.json(exhibitor);
   } catch (error) {
     console.error('Error updating exhibitor:', error);
     res.status(500).json({ error: 'Failed to update exhibitor' });
-  }
-});
-
-router.delete('/exhibitors/:id', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    await prisma.exhibitor.delete({ where: { id: req.params.id as string } });
-    res.json({ message: 'Exhibitor deleted' });
-  } catch (error) {
-    console.error('Error deleting exhibitor:', error);
-    res.status(500).json({ error: 'Failed to delete exhibitor' });
   }
 });
 

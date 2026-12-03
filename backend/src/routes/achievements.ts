@@ -1,8 +1,13 @@
 import { Router, Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { authMiddleware } from '../middleware/auth';
 import prisma from '../lib/prisma';
+import { pick } from '../lib/safeFields';
 
 const router = Router();
+
+/** Fields an exhibitor fills in on an achievement. */
+const ACHIEVEMENT_FIELDS = ['title', 'description', 'year', 'proofImageUrl', 'proofLink'] as const;
 
 // Get all achievements for the logged-in exhibitor
 router.get('/achievements', authMiddleware, async (req: Request, res: Response) => {
@@ -38,13 +43,19 @@ router.post('/achievements', authMiddleware, async (req: Request, res: Response)
       return;
     }
 
-    const data = {
-      ...req.body,
-      exhibitorId: (req as any).user.id,
-      isVerified: false, // Force default to false on creation
-    };
+    const fields = pick(req.body, ACHIEVEMENT_FIELDS);
+    if (typeof fields.title !== 'string' || !fields.title.trim()) {
+      res.status(400).json({ error: 'Title is required' });
+      return;
+    }
 
-    const achievement = await prisma.achievement.create({ data });
+    const achievement = await prisma.achievement.create({
+      data: {
+        ...(fields as Prisma.AchievementUncheckedCreateInput),
+        exhibitorId: (req as any).user.id,
+        isVerified: false, // New achievements wait for the admin to verify them.
+      },
+    });
     res.status(201).json(achievement);
   } catch (error) {
     console.error('Error creating achievement:', error);
@@ -69,12 +80,10 @@ router.put('/achievements/:id', authMiddleware, async (req: Request, res: Respon
       return;
     }
 
-    const updateData = { ...req.body };
-    delete updateData.isVerified; 
-
+    // Only the achievement's own details; never isVerified or the owner.
     const updated = await prisma.achievement.update({
       where: { id: achievementId },
-      data: updateData,
+      data: pick(req.body, ACHIEVEMENT_FIELDS) as Prisma.AchievementUpdateInput,
     });
     res.json(updated);
   } catch (error) {
