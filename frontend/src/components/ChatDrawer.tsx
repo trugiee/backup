@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import type { Message, User } from '../types';
-import { sendMessage, fetchConversation } from '../api';
+import { sendMessage, fetchConversation, uploadChatMedia, markConversationRead } from '../api';
+import type { ChatMedia } from '../api';
 import ExhibitorProfileView from './ExhibitorProfileView';
 import ChatThreadView from './ChatThreadView';
 import { connectSocket } from '../lib/socket';
@@ -16,6 +17,8 @@ interface ChatDrawerProps {
   artworkImageUrl?: string | null;
   artworkTitle?: string;
   onClose: () => void;
+  /** Called after this chat's unread messages were marked read. */
+  onRead?: () => void;
 }
 
 export default function ChatDrawer({
@@ -29,15 +32,23 @@ export default function ChatDrawer({
   artworkImageUrl,
   artworkTitle,
   onClose,
+  onRead,
 }: ChatDrawerProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [showProfile, setShowProfile] = useState(false);
 
+  const markRead = () => {
+    markConversationRead(token, { exhibitorId })
+      .then(() => onRead?.())
+      .catch(() => {});
+  };
+
   const load = async () => {
     try {
       const data = await fetchConversation(token, exhibitorId);
       setMessages(data);
+      if (data.some((m) => m.senderRole === 'exhibitor' && !m.readAt)) markRead();
     } catch {
       // silently fail
     } finally {
@@ -48,12 +59,15 @@ export default function ChatDrawer({
   useEffect(() => {
     load();
     const socket = connectSocket(token);
+    // Pick up messages that arrived while the connection was down.
+    socket.io.on('reconnect', load);
 
     socket.on('newMessage', (msg: Message) => {
       // The socket only receives this user's own messages, so a message with this
       // artist on it belongs to this chat. (An exhibitor buying from another artist
       // chats through their collector account, whose id is not user.id.)
       if (msg.exhibitorId === exhibitorId) {
+        if (msg.senderRole === 'exhibitor') markRead();
         setMessages(prev => {
           if (prev.find(m => m.id === msg.id)) return prev;
           return [...prev, msg];
@@ -66,14 +80,17 @@ export default function ChatDrawer({
     };
   }, [exhibitorId, user.id, token]);
 
-  const handleSend = async (content: string) => {
+  const handleSend = async (content: string, media?: ChatMedia) => {
     const msg = await sendMessage(token, {
       exhibitorId,
       content,
       artworkId,
       artworkType,
+      mediaUrl: media?.url,
+      mediaType: media?.type,
     });
-    setMessages((prev) => [...prev, msg]);
+    // The socket may already have delivered this message; don't add it twice.
+    setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
   };
 
   return (
@@ -138,6 +155,7 @@ export default function ChatDrawer({
         messages={messages}
         currentRole="collector"
         onSendMessage={handleSend}
+        onUploadMedia={(file) => uploadChatMedia(token, file)}
         loading={loading}
         placeholder={`Reply to ${exhibitorName}…`}
         emptyStateHeader="Start a conversation"
