@@ -248,9 +248,37 @@ export function fetchExhibitorStats(token: string): Promise<ExhibitorStats> {
 
 // --- Messages ---
 
+/** A photo or video already uploaded for a chat message. */
+export interface ChatMedia {
+  url: string;
+  type: 'image' | 'video';
+}
+
+export function uploadChatMedia(token: string, file: File): Promise<ChatMedia> {
+  const formData = new FormData();
+  formData.append('file', file);
+  return fetchJson(`${BASE}/upload/chat`, {
+    method: 'POST',
+    headers: getAuthHeaders(token),
+    body: formData,
+  });
+}
+
+/** Marks the other person's messages in one conversation as read. */
+export function markConversationRead(
+  token: string,
+  target: { exhibitorId: string } | { collectorId: string }
+): Promise<{ updated: number }> {
+  return fetchJson(`${BASE}/messages/read`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders(token) },
+    body: JSON.stringify(target),
+  });
+}
+
 export function sendMessage(
   token: string,
-  body: { exhibitorId: string; content: string; artworkId?: string; artworkType?: string }
+  body: { exhibitorId: string; content: string; artworkId?: string; artworkType?: string; mediaUrl?: string; mediaType?: 'image' | 'video' }
 ): Promise<Message> {
   return fetchJson(`${BASE}/messages`, {
     method: 'POST',
@@ -261,7 +289,7 @@ export function sendMessage(
 
 export function replyMessage(
   token: string,
-  body: { collectorId: string; content: string }
+  body: { collectorId: string; content: string; mediaUrl?: string; mediaType?: 'image' | 'video' }
 ): Promise<Message> {
   return fetchJson(`${BASE}/messages/reply`, {
     method: 'POST',
@@ -290,6 +318,8 @@ export function fetchInbox(token: string): Promise<InboxThread[]> {
 export interface ConversationThread {
   exhibitor: NonNullable<Message['exhibitor']>;
   lastMessage: Message;
+  /** Messages from the artist that this buyer has not opened yet. */
+  unread: number;
   messages: Message[];
 }
 

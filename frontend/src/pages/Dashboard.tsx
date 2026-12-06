@@ -87,6 +87,9 @@ export default function Dashboard({ token, user, setUser, onLogout, onSessionRef
   const [inbox, setInbox] = useState<InboxThread[]>([]);
 
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  // Unread chat messages, from the conversation lists.
+  const unreadMessages =
+    conversations.reduce((n, t) => n + (t.unread ?? 0), 0) + inbox.reduce((n, t) => n + (t.unread ?? 0), 0);
   const [unreadNotifs, setUnreadNotifs] = useState<string[]>([]);
 
   useEffect(() => {
@@ -245,7 +248,7 @@ export default function Dashboard({ token, user, setUser, onLogout, onSessionRef
         onTabChange={changeTab}
         user={user}
         onLogout={onLogout}
-        unreadCount={unreadNotifs.length}
+        unreadCount={unreadMessages}
       />
 
       <div className="flex-1 min-w-0">
@@ -348,7 +351,7 @@ export default function Dashboard({ token, user, setUser, onLogout, onSessionRef
       )}
 
       {tab === 'messages' && (
-        <MessagesTab token={token} user={user} conversations={conversations} inbox={inbox} showTags={isExhibitor} />
+        <MessagesTab token={token} user={user} conversations={conversations} inbox={inbox} showTags={isExhibitor} onRead={loadMessages} />
       )}
 
       {tab === 'profile' && (
@@ -405,7 +408,7 @@ export default function Dashboard({ token, user, setUser, onLogout, onSessionRef
         activeTab={tab}
         onTabChange={changeTab}
         user={user}
-        hasUnread={unreadNotifs.length > 0}
+        hasUnread={unreadMessages > 0}
         menuOpen={mobileMenuOpen}
         onMenuOpenChange={setMobileMenuOpen}
         navRef={mobileNavRef}

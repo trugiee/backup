@@ -150,9 +150,16 @@ model Message {
   collectorId String
   artworkId   String?
   artworkType String?
+  /** Photo or video attached to the message (a Cloudinary URL). */
+  mediaUrl    String?
+  mediaType   String?   // 'image' | 'video'
+  /** When the recipient opened the conversation; null while unread. */
+  readAt      DateTime?
   createdAt   DateTime  @default(now())
   collector   Collector @relation("CollectorMessages", fields: [collectorId], references: [id])
   exhibitor   Exhibitor @relation("ExhibitorMessages", fields: [exhibitorId], references: [id])
+
+  @@index([exhibitorId, collectorId])
 }
 
 model Report {

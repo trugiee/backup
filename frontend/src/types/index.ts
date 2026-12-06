@@ -71,6 +71,11 @@ export interface Message {
     title: string;
     imageUrl?: string | null;
   } | null;
+  /** Photo or video attached to the message. */
+  mediaUrl?: string | null;
+  mediaType?: 'image' | 'video' | null;
+  /** Set once the recipient has opened the conversation. */
+  readAt?: string | null;
   createdAt: string;
   collector?: { id: string; name: string; profilePicture?: string | null };
   exhibitor?: { id: string; name: string; profilePicture?: string | null };
