@@ -26,6 +26,7 @@ import ProfileTab from '../components/dashboard/ProfileTab';
 import NotificationsTab from '../components/dashboard/NotificationsTab';
 import UpgradeDialog from '../components/dashboard/UpgradeDialog';
 import { connectSocket } from '../lib/socket';
+import AppUpdateNotice from '../components/AppUpdateNotice';
 
 interface DashboardProps {
   token: string;
@@ -252,6 +253,7 @@ export default function Dashboard({ token, user, setUser, onLogout, onSessionRef
       />
 
       <div className="flex-1 min-w-0">
+      <AppUpdateNotice />
       {tab !== 'browse' && (
       <div className="px-1 pt-4 sm:pt-6 pb-0 flex items-center justify-between w-full">
         <div ref={dashboardLabelRef} className="relative">

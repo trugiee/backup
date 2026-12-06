@@ -84,6 +84,36 @@ router.post('/app/update', (req: Request, res: Response) => {
   });
 });
 
+/**
+ * The newest installable app (APK), so the app can tell its user to reinstall.
+ * Over-the-air bundles cannot change the launcher icon, app name or permissions;
+ * only a new APK can. Update updates/native.json whenever a new APK is published.
+ */
+router.get('/app/native', (_req: Request, res: Response) => {
+  let latest: { versionName?: string; versionCode?: number } = {};
+  try {
+    latest = JSON.parse(fs.readFileSync(path.join(UPDATES_DIR, 'native.json'), 'utf8'));
+  } catch {
+    // No native.json published: report nothing newer.
+  }
+
+  // Where the APK can be downloaded: APK_URL, or ggallery.apk on the first FRONTEND_URL site.
+  const site = (process.env.FRONTEND_URL || '').split(',')[0].trim().replace(/\/$/, '');
+  const candidate = process.env.APK_URL || (site ? `${site}/ggallery.apk` : '');
+  let apkUrl: string | null = null;
+  try {
+    if (candidate && new URL(candidate).protocol === 'https:') apkUrl = candidate;
+  } catch {
+    apkUrl = null;
+  }
+
+  res.json({
+    versionName: latest.versionName ?? null,
+    versionCode: latest.versionCode ?? null,
+    apkUrl,
+  });
+});
+
 /** Read-only view of what is currently published. */
 router.get('/app/update', (_req: Request, res: Response) => {
   const manifest = readManifest();
