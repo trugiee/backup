@@ -427,3 +427,15 @@ export function submitReport(token: string, subject: string, message: string): P
     body: JSON.stringify({ subject, message }),
   });
 }
+
+/** The newest installable app, used to tell people on an older APK to reinstall. */
+export interface NativeAppInfo {
+  versionName: string | null;
+  versionCode: number | null;
+  /** HTTPS link to download the APK, when the server knows one. */
+  apkUrl: string | null;
+}
+
+export function fetchNativeAppInfo(): Promise<NativeAppInfo> {
+  return fetchJson(`${BASE}/app/native`);
+}
