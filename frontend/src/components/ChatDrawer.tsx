@@ -48,6 +48,8 @@ export default function ChatDrawer({
   useEffect(() => {
     load();
     const socket = connectSocket(token);
+    // Pick up messages that arrived while the connection was down.
+    socket.io.on('reconnect', load);
 
     socket.on('newMessage', (msg: Message) => {
       // The socket only receives this user's own messages, so a message with this
@@ -73,7 +75,8 @@ export default function ChatDrawer({
       artworkId,
       artworkType,
     });
-    setMessages((prev) => [...prev, msg]);
+    // The socket may already have delivered this message; don't add it twice.
+    setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
   };
 
   return (

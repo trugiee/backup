@@ -149,6 +149,8 @@ export default function Dashboard({ token, user, setUser, onLogout, onSessionRef
     // who started as a collector, in that collector account's room too.
     const socket = connectSocket(token);
     socket.on('newMessage', () => { loadMessages(); });
+    // Pick up messages that arrived while the connection was down.
+    socket.io.on('reconnect', () => { loadMessages(); });
     return () => { socket.disconnect(); };
   }, [token, loadMessages]);
 

@@ -1,8 +1,35 @@
 import { Router, Request, Response } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import prisma from '../lib/prisma';
 import { AuthUser, verifySessionToken } from '../middleware/auth';
 
 const router = Router();
+
+const MAX_MESSAGE_LENGTH = 2000;
+
+// Limit sending per account (falls back to the IP for requests without a valid token).
+const sendLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'You are sending messages too quickly. Please wait a moment.' },
+  keyGenerator: (req) => {
+    try {
+      const header = req.headers.authorization;
+      if (header?.startsWith('Bearer ')) return `user:${verifySessionToken(header.slice('Bearer '.length)).id}`;
+    } catch {
+      // fall through to the IP key
+    }
+    return ipKeyGenerator(req.ip ?? '');
+  },
+});
+
+function validateContent(content: unknown): string | null {
+  if (typeof content !== 'string' || !content.trim()) return 'content is required';
+  if (content.trim().length > MAX_MESSAGE_LENGTH) return `Message is too long (max ${MAX_MESSAGE_LENGTH} characters)`;
+  return null;
+}
 
 /** The signed-in user, or null after sending 401. Same checks as authMiddleware. */
 function auth(req: Request, res: Response): AuthUser | null {
@@ -28,17 +55,35 @@ async function populateArtworks(messages: any[]) {
   }));
 }
 
-router.post('/messages', async (req: Request, res: Response) => {
+router.post('/messages', sendLimiter, async (req: Request, res: Response) => {
   const user = auth(req, res);
   if (!user) return;
 
-  const { exhibitorId, content, artworkId, artworkType } = req.body;
-  if (!exhibitorId || !content?.trim()) {
+  const { exhibitorId, content, artworkId, artworkType } = req.body ?? {};
+  if (typeof exhibitorId !== 'string' || !exhibitorId) {
     res.status(400).json({ error: 'exhibitorId and content are required' });
+    return;
+  }
+  const contentError = validateContent(content);
+  if (contentError) {
+    res.status(400).json({ error: contentError });
     return;
   }
 
   try {
+    const exhibitor = await prisma.exhibitor.findUnique({ where: { id: exhibitorId }, select: { id: true } });
+    if (!exhibitor) {
+      res.status(404).json({ error: 'Exhibitor not found' });
+      return;
+    }
+    if (artworkId) {
+      const artwork = await prisma.artwork.findUnique({ where: { id: String(artworkId) }, select: { id: true } });
+      if (!artwork) {
+        res.status(404).json({ error: 'Artwork not found' });
+        return;
+      }
+    }
+
     let collectorId = user.id;
     if (user.role === 'exhibitor') {
       // Artists message other artists through their collector account.
@@ -77,18 +122,33 @@ router.post('/messages', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/messages/reply', async (req: Request, res: Response) => {
+router.post('/messages/reply', sendLimiter, async (req: Request, res: Response) => {
   const user = auth(req, res);
   if (!user) return;
   if (user.role !== 'exhibitor') { res.status(403).json({ error: 'Only exhibitors can reply' }); return; }
 
-  const { collectorId, content } = req.body;
-  if (!collectorId || !content?.trim()) {
+  const { collectorId, content } = req.body ?? {};
+  if (typeof collectorId !== 'string' || !collectorId) {
     res.status(400).json({ error: 'collectorId and content are required' });
+    return;
+  }
+  const contentError = validateContent(content);
+  if (contentError) {
+    res.status(400).json({ error: contentError });
     return;
   }
 
   try {
+    // Exhibitors may only reply inside a conversation a collector started.
+    const started = await prisma.message.findFirst({
+      where: { exhibitorId: user.id, collectorId, senderRole: 'collector' },
+      select: { id: true },
+    });
+    if (!started) {
+      res.status(403).json({ error: 'You can only reply to collectors who have messaged you' });
+      return;
+    }
+
     const message = await prisma.message.create({
       data: {
         content: content.trim(),
